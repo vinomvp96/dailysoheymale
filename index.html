@@ -453,13 +453,19 @@
                 Salin Kode
               </button>
             </div>
-            <pre id="gasCodeBlock" class="bg-slate-900 text-slate-100 text-[11px] leading-relaxed p-3.5 rounded-xl overflow-x-auto max-h-60 font-mono">function findDateCol_(headers, dateStr) {
-  for (var c = 0; c &lt; headers.length; c++) {
-    var h = headers[c];
+            <pre id="gasCodeBlock" class="bg-slate-900 text-slate-100 text-[11px] leading-relaxed p-3.5 rounded-xl overflow-x-auto max-h-60 font-mono">function findDateCol_(shDes, tz, dateStr) {
+  var lastCol = shDes.getLastColumn();
+  var disp = shDes.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  for (var c = 0; c &lt; disp.length; c++) {
+    if (String(disp[c]).trim() === dateStr) return c;
+  }
+  var raw = shDes.getRange(1, 1, 1, lastCol).getValues()[0];
+  for (var c2 = 0; c2 &lt; raw.length; c2++) {
+    var h = raw[c2];
     var hStr = (h instanceof Date)
-      ? Utilities.formatDate(h, Session.getScriptTimeZone(), 'dd/MM/yyyy')
+      ? Utilities.formatDate(h, tz, 'dd/MM/yyyy')
       : String(h).trim();
-    if (hStr === dateStr) return c;
+    if (hStr === dateStr) return c2;
   }
   return -1;
 }
@@ -469,15 +475,17 @@ function doGet(e) {
   var p = (e &amp;&amp; e.parameter) ? e.parameter : {};
   var desId = p.desemberId || '1DZ6HPR-Ad9W0r9CaXmxjse09S-Leqn6UARj8gacg6Dk';
   var sumId = p.summaryId || '1SQDHWs-2JXzH2YVExA_5ukUwMLELrHGVRzYBLH67PiM';
-  var dateStr = p.dateStr || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy');
 
-  var shDes = SpreadsheetApp.openById(desId).getSheetByName('DESEMBER');
+  var ssDes = SpreadsheetApp.openById(desId);
+  var tz = ssDes.getSpreadsheetTimeZone() || 'Asia/Jakarta';
+  var dateStr = p.dateStr || Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy');
+  var shDes = ssDes.getSheetByName('DESEMBER');
   var desVals = shDes.getDataRange().getValues();
-  var dateCol = findDateCol_(desVals[0], dateStr);
+  var dateCol = findDateCol_(shDes, tz, dateStr);
   var yestCol = dateCol &gt; 5 ? dateCol - 1 : -1;
   var desMap = {};
   for (var r = 1; r &lt; desVals.length; r++) {
-    var sku = String(desVals[r][4] || '').trim();
+    var sku = String(desVals[r][4] || '').trim().toUpperCase();
     if (!sku) continue;
     desMap[sku] = {
       b: String(desVals[r][0] || ''), n: String(desVals[r][1] || ''),
@@ -494,12 +502,13 @@ function doGet(e) {
   var iBk = sumH.indexOf('BELAKANG'), iDp = sumH.indexOf('DISPLAY');
   var merged = {}, out = [];
   for (var r2 = 2; r2 &lt; sumVals.length; r2++) {
-    var sku2 = String(sumVals[r2][4] || '').trim();
-    if (!sku2) continue;
+    var sku2Raw = String(sumVals[r2][4] || '').trim();
+    if (!sku2Raw) continue;
+    var sku2 = sku2Raw.toUpperCase();
     var d = desMap[sku2];
     merged[sku2] = true;
     out.push([
-      sku2, String(sumVals[r2][0] || ''), String(sumVals[r2][1] || ''),
+      sku2Raw, String(sumVals[r2][0] || ''), String(sumVals[r2][1] || ''),
       String(sumVals[r2][2] || ''), String(sumVals[r2][3] || ''),
       Number(sumVals[r2][5]) || 0,
       iAl &gt; -1 ? (Number(sumVals[r2][iAl]) || 0) : 0,
@@ -522,23 +531,27 @@ function doGet(e) {
 // ARAH 2: Kirim perubahan stok dari HTML ke Google Sheets (POST)
 function doPost(e) {
   var data = JSON.parse(e.postData.contents);
-  var sku = String(data.sku).trim();
+  var sku = String(data.sku || '').trim().toUpperCase();
   var qty = Number(data.qty) || 1;
   var delta = Number(data.delta);
   if (isNaN(delta)) delta = (data.action === 'undo' || data.action === 'add') ? qty : -qty;
-  var dateStr = data.dateStr;
   var locMap = { al: 'ATAS LUAR', ad: 'ATAS DALAM', bk: 'BELAKANG', dp: 'DISPLAY' };
   var locName = locMap[data.loc];
 
   var desId = data.desemberId || '1DZ6HPR-Ad9W0r9CaXmxjse09S-Leqn6UARj8gacg6Dk';
-  var shDes = SpreadsheetApp.openById(desId).getSheetByName('DESEMBER');
+  var ssDes = SpreadsheetApp.openById(desId);
+  var tz = ssDes.getSpreadsheetTimeZone() || 'Asia/Jakarta';
+  var dateStr = data.dateStr || Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy');
+  var shDes = ssDes.getSheetByName('DESEMBER');
   var desVals = shDes.getDataRange().getValues();
-  var dateCol = findDateCol_(desVals[0], dateStr);
+  var dateCol = findDateCol_(shDes, tz, dateStr);
+  var desUpdated = false;
   if (dateCol &gt; -1) {
     for (var r = 1; r &lt; desVals.length; r++) {
-      if (String(desVals[r][4]).trim() === sku) {
+      if (String(desVals[r][4] || '').trim().toUpperCase() === sku) {
         var cur = Number(desVals[r][dateCol]) || 0;
         shDes.getRange(r + 1, dateCol + 1).setValue(Math.max(0, cur + delta));
+        desUpdated = true;
         break;
       }
     }
@@ -548,16 +561,18 @@ function doPost(e) {
   var shSum = SpreadsheetApp.openById(sumId).getSheetByName('Summary');
   var sumVals = shSum.getDataRange().getValues();
   var locCol = sumVals[1].indexOf(locName);
+  var sumUpdated = false;
   if (locCol &gt; -1) {
     for (var r2 = 2; r2 &lt; sumVals.length; r2++) {
-      if (String(sumVals[r2][4]).trim() === sku) {
+      if (String(sumVals[r2][4] || '').trim().toUpperCase() === sku) {
         var cur2 = Number(sumVals[r2][locCol]) || 0;
         shSum.getRange(r2 + 1, locCol + 1).setValue(Math.max(0, cur2 + delta));
+        sumUpdated = true;
         break;
       }
     }
   }
-  return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, desUpdated: desUpdated, sumUpdated: sumUpdated, dateCol: dateCol }))
     .setMimeType(ContentService.MimeType.JSON);
 }</pre>
             <p class="text-[11px] text-slate-500 mt-2">
