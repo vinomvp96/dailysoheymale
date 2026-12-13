@@ -280,10 +280,35 @@
                 <div class="flex-1 flex flex-col items-stretch sm:items-end gap-2">
                   <span class="text-xs text-slate-500">Stok bernilai 0 tidak akan dikurangi menjadi minus.</span>
                   <button id="submitReduceBtn" type="button" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition">
-                    <i data-lucide="minus-circle" class="w-4 h-4"></i>
-                    <span id="submitBtnLabel">Kurangi Stok Sekarang</span>
+                    <i data-lucide="plus" class="w-4 h-4"></i>
+                    <span id="submitBtnLabel">Tambah ke Daftar (-)</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Batch Queue Card (Input Sekali Banyak) -->
+          <div id="batchCard" class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  Daftar Input Sekali Banyak
+                  <span id="batchCountBadge" class="px-2 py-0.5 rounded-full bg-slate-900 text-white text-xs font-semibold">0</span>
+                </h3>
+                <p class="text-xs text-slate-500">Kumpulkan beberapa SKU lalu klik Simpan — sinkronisasi ke Sheets berjalan di latar belakang</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="clearBatchBtn" type="button" class="hidden px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:text-rose-600 bg-white border border-slate-200 transition">Kosongkan</button>
+                <button id="saveBatchBtn" type="button" disabled class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm transition">
+                  <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+                  <span id="saveBatchBtnLabel">Simpan &amp; Sinkronkan (0)</span>
+                </button>
+              </div>
+            </div>
+            <div id="batchList" class="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+              <div class="p-5 text-center text-xs text-slate-400">
+                Belum ada item di daftar. Pilih SKU di atas lalu klik <strong>Tambah ke Daftar</strong>.
               </div>
             </div>
           </div>
@@ -528,51 +553,69 @@ function doGet(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-// ARAH 2: Kirim perubahan stok dari HTML ke Google Sheets (POST)
+// ARAH 2: Kirim perubahan stok (satuan atau banyak sekaligus) ke Google Sheets (POST)
 function doPost(e) {
   var data = JSON.parse(e.postData.contents);
-  var sku = String(data.sku || '').trim().toUpperCase();
-  var qty = Number(data.qty) || 1;
-  var delta = Number(data.delta);
-  if (isNaN(delta)) delta = (data.action === 'undo' || data.action === 'add') ? qty : -qty;
+  var batch = Array.isArray(data.items) ? data.items : [data];
   var locMap = { al: 'ATAS LUAR', ad: 'ATAS DALAM', bk: 'BELAKANG', dp: 'DISPLAY' };
-  var locName = locMap[data.loc];
 
-  var desId = data.desemberId || '1DZ6HPR-Ad9W0r9CaXmxjse09S-Leqn6UARj8gacg6Dk';
+  var desId = data.desemberId || (batch[0] &amp;&amp; batch[0].desemberId) || '1DZ6HPR-Ad9W0r9CaXmxjse09S-Leqn6UARj8gacg6Dk';
+  var sumId = data.summaryId || (batch[0] &amp;&amp; batch[0].summaryId) || '1SQDHWs-2JXzH2YVExA_5ukUwMLELrHGVRzYBLH67PiM';
+
   var ssDes = SpreadsheetApp.openById(desId);
   var tz = ssDes.getSpreadsheetTimeZone() || 'Asia/Jakarta';
-  var dateStr = data.dateStr || Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy');
   var shDes = ssDes.getSheetByName('DESEMBER');
   var desVals = shDes.getDataRange().getValues();
-  var dateCol = findDateCol_(shDes, tz, dateStr);
-  var desUpdated = false;
-  if (dateCol &gt; -1) {
-    for (var r = 1; r &lt; desVals.length; r++) {
-      if (String(desVals[r][4] || '').trim().toUpperCase() === sku) {
-        var cur = Number(desVals[r][dateCol]) || 0;
-        shDes.getRange(r + 1, dateCol + 1).setValue(Math.max(0, cur + delta));
-        desUpdated = true;
-        break;
-      }
-    }
+  var desRowMap = {};
+  for (var r = 1; r &lt; desVals.length; r++) {
+    var k = String(desVals[r][4] || '').trim().toUpperCase();
+    if (k &amp;&amp; !desRowMap[k]) desRowMap[k] = r;
   }
 
-  var sumId = data.summaryId || '1SQDHWs-2JXzH2YVExA_5ukUwMLELrHGVRzYBLH67PiM';
   var shSum = SpreadsheetApp.openById(sumId).getSheetByName('Summary');
   var sumVals = shSum.getDataRange().getValues();
-  var locCol = sumVals[1].indexOf(locName);
-  var sumUpdated = false;
-  if (locCol &gt; -1) {
-    for (var r2 = 2; r2 &lt; sumVals.length; r2++) {
-      if (String(sumVals[r2][4] || '').trim().toUpperCase() === sku) {
-        var cur2 = Number(sumVals[r2][locCol]) || 0;
-        shSum.getRange(r2 + 1, locCol + 1).setValue(Math.max(0, cur2 + delta));
-        sumUpdated = true;
-        break;
-      }
-    }
+  var sumH = sumVals[1];
+  var sumRowMap = {};
+  for (var r2 = 2; r2 &lt; sumVals.length; r2++) {
+    var k2 = String(sumVals[r2][4] || '').trim().toUpperCase();
+    if (k2 &amp;&amp; !sumRowMap[k2]) sumRowMap[k2] = r2;
   }
-  return ContentService.createTextOutput(JSON.stringify({ ok: true, desUpdated: desUpdated, sumUpdated: sumUpdated, dateCol: dateCol }))
+
+  var dateColCache = {};
+  var updatedCount = 0;
+
+  for (var i = 0; i &lt; batch.length; i++) {
+    var item = batch[i];
+    var sku = String(item.sku || '').trim().toUpperCase();
+    if (!sku) continue;
+    var qty = Number(item.qty) || 1;
+    var delta = Number(item.delta);
+    if (isNaN(delta)) delta = (item.action === 'undo' || item.action === 'add') ? qty : -qty;
+    var dateStr = item.dateStr || Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy');
+    var locName = locMap[item.loc];
+
+    if (!(dateStr in dateColCache)) dateColCache[dateStr] = findDateCol_(shDes, tz, dateStr);
+    var dateCol = dateColCache[dateStr];
+    if (dateCol &gt; -1 &amp;&amp; (sku in desRowMap)) {
+      var dr = desRowMap[sku];
+      var cur = Number(desVals[dr][dateCol]) || 0;
+      var nextDes = Math.max(0, cur + delta);
+      desVals[dr][dateCol] = nextDes;
+      shDes.getRange(dr + 1, dateCol + 1).setValue(nextDes);
+    }
+
+    var locCol = sumH.indexOf(locName);
+    if (locCol &gt; -1 &amp;&amp; (sku in sumRowMap)) {
+      var sr = sumRowMap[sku];
+      var cur2 = Number(sumVals[sr][locCol]) || 0;
+      var nextSum = Math.max(0, cur2 + delta);
+      sumVals[sr][locCol] = nextSum;
+      shSum.getRange(sr + 1, locCol + 1).setValue(nextSum);
+    }
+    updatedCount++;
+  }
+
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, updatedCount: updatedCount }))
     .setMimeType(ContentService.MimeType.JSON);
 }</pre>
             <p class="text-[11px] text-slate-500 mt-2">
@@ -609,6 +652,8 @@ function doPost(e) {
     let selectedSku = null;
     let selectedLoc = 'al';
     let txMode = 'reduce'; // 'reduce' | 'add'
+    let batchQueue = [];
+    let bgSyncPending = 0;
     let gasUrl = '';
     let desemberUrl = DEFAULT_DESEMBER_URL;
     let summaryUrl = DEFAULT_SUMMARY_URL;
@@ -728,7 +773,10 @@ function doPost(e) {
 
     function updateSyncBadge() {
       const badge = document.getElementById('syncStatusBadge');
-      if (gasUrl && gasUrl.startsWith('https://')) {
+      if (bgSyncPending > 0) {
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-indigo-500 animate-ping"></span>Menyinkronkan (${bgSyncPending})...`;
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200';
+      } else if (gasUrl && gasUrl.startsWith('https://')) {
         badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500"></span>Terhubung Google Sheets';
         badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200';
       } else {
@@ -901,7 +949,44 @@ function doPost(e) {
       }
     }
 
-    async function handleReduceStock() {
+    function renderBatchQueue() {
+      const list = document.getElementById('batchList');
+      const badge = document.getElementById('batchCountBadge');
+      const saveBtn = document.getElementById('saveBatchBtn');
+      const saveLbl = document.getElementById('saveBatchBtnLabel');
+      const clearBtn = document.getElementById('clearBatchBtn');
+
+      badge.textContent = batchQueue.length;
+      saveLbl.textContent = `Simpan & Sinkronkan (${batchQueue.length})`;
+      saveBtn.disabled = batchQueue.length === 0;
+      clearBtn.classList.toggle('hidden', batchQueue.length === 0);
+
+      if (batchQueue.length === 0) {
+        list.innerHTML = '<div class="p-5 text-center text-xs text-slate-400">Belum ada item di daftar. Pilih SKU di atas lalu klik <strong>Tambah ke Daftar</strong>.</div>';
+        return;
+      }
+
+      list.innerHTML = batchQueue.map((b, idx) => `
+        <div class="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="font-mono text-xs font-bold text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">${b.sku}</span>
+              <span class="text-xs font-bold ${b.mode === 'add' ? 'text-emerald-600' : 'text-rose-600'}">${b.mode === 'add' ? '+' : '-'}${b.qty}</span>
+              <span class="text-[11px] font-medium px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">${LOC_LABELS[b.loc]}</span>
+            </div>
+            <div class="text-xs text-slate-700 truncate mt-0.5">${b.nama} (${b.warna}, ${b.ukuran})</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-batch-dec="${idx}" class="w-6 h-6 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold">-</button>
+            <span class="w-6 text-center text-xs font-bold">${b.qty}</span>
+            <button type="button" data-batch-inc="${idx}" class="w-6 h-6 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold">+</button>
+            <button type="button" data-batch-del="${idx}" class="ml-1 px-2 py-1 rounded-md text-xs text-rose-600 hover:bg-rose-50 font-medium">Hapus</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function addToBatchQueue() {
       if (!selectedSku) {
         showToast('Pilih SKU atau artikel terlebih dahulu.', 'warning');
         return;
@@ -911,65 +996,133 @@ function doPost(e) {
 
       const qty = parseInt(document.getElementById('qtyInput').value, 10) || 1;
       if (qty < 1) {
-        showToast('Jumlah pengurangan minimal 1.', 'warning');
+        showToast('Jumlah minimal 1.', 'warning');
         return;
       }
 
-      const prevDes = it.desToday;
-      const prevLoc = it[selectedLoc];
       const isAdd = txMode === 'add';
-
-      if (!isAdd && prevDes <= 0 && prevLoc <= 0) {
+      if (!isAdd && it.desToday <= 0 && it[selectedLoc] <= 0) {
         showToast(`Stok ${it.sku} di DESEMBER dan ${LOC_LABELS[selectedLoc]} sudah 0 (tidak dijadikan minus).`, 'warning');
         return;
       }
 
-      it.desToday = isAdd ? (prevDes + qty) : Math.max(0, prevDes - qty);
-      it[selectedLoc] = isAdd ? (prevLoc + qty) : Math.max(0, prevLoc - qty);
-
       const dateStr = formatDateDDMMYYYY(document.getElementById('activeDateInput').value);
-      const tx = {
-        id: Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        dateStr,
-        mode: txMode,
-        sku: it.sku,
-        nama: it.nama,
-        warna: it.warna,
-        ukuran: it.ukuran,
-        loc: selectedLoc,
-        qty,
-        prevDes,
-        nextDes: it.desToday,
-        prevLoc,
-        nextLoc: it[selectedLoc],
-        synced: false
+      const existing = batchQueue.find(b => b.sku === it.sku && b.loc === selectedLoc && b.mode === txMode && b.dateStr === dateStr);
+      if (existing) {
+        existing.qty += qty;
+      } else {
+        batchQueue.push({
+          sku: it.sku,
+          nama: it.nama,
+          warna: it.warna,
+          ukuran: it.ukuran,
+          loc: selectedLoc,
+          mode: txMode,
+          qty,
+          dateStr
+        });
+      }
+
+      renderBatchQueue();
+      document.getElementById('qtyInput').value = 1;
+      const searchInp = document.getElementById('skuSearchInput');
+      searchInp.focus();
+      searchInp.select();
+      showToast(`${it.sku} (${isAdd ? '+' : '-'}${qty}) masuk ke daftar.`, 'info');
+    }
+
+    function runBackgroundBatchSync(txList) {
+      if (!gasUrl || !gasUrl.startsWith('https://') || txList.length === 0) return;
+
+      bgSyncPending += txList.length;
+      updateSyncBadge();
+
+      const payload = {
+        desemberId: extractSpreadsheetId(desemberUrl),
+        summaryId: extractSpreadsheetId(summaryUrl),
+        items: txList.map(tx => ({
+          action: tx.mode,
+          delta: tx.mode === 'add' ? tx.qty : -tx.qty,
+          sku: tx.sku,
+          qty: tx.qty,
+          loc: tx.loc,
+          dateStr: tx.dateStr
+        }))
       };
 
-      const syncRes = await syncToGoogleSheets({
-        action: txMode,
-        delta: isAdd ? qty : -qty,
-        sku: it.sku,
-        qty,
-        loc: selectedLoc,
-        dateStr,
-        desemberId: extractSpreadsheetId(desemberUrl),
-        summaryId: extractSpreadsheetId(summaryUrl)
+      // Non-blocking background sync
+      syncToGoogleSheets(payload).then(res => {
+        bgSyncPending = Math.max(0, bgSyncPending - txList.length);
+        txList.forEach(tx => {
+          tx.syncStatus = res.synced ? 'synced' : 'failed';
+          tx.synced = !!res.synced;
+        });
+        saveState();
+        updateSyncBadge();
+        renderHistory();
+        if (res.synced) {
+          showToast(`Sinkronisasi ${txList.length} item ke Google Sheets selesai.`, 'success');
+        } else {
+          showToast('Sinkronisasi latar belakang gagal. Cek URL Apps Script Anda.', 'error');
+        }
       });
-      tx.synced = syncRes.synced;
+    }
 
-      history.unshift(tx);
+    function saveBatchAndSync() {
+      if (batchQueue.length === 0) return;
+      const hasGas = gasUrl && gasUrl.startsWith('https://');
+      const committedTxs = [];
+      const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+      batchQueue.forEach(b => {
+        const it = skuIndex.get(b.sku.toUpperCase());
+        if (!it) return;
+        const prevDes = it.desToday;
+        const prevLoc = it[b.loc];
+        const isAdd = b.mode === 'add';
+
+        it.desToday = isAdd ? (prevDes + b.qty) : Math.max(0, prevDes - b.qty);
+        it[b.loc] = isAdd ? (prevLoc + b.qty) : Math.max(0, prevLoc - b.qty);
+
+        const tx = {
+          id: Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          time: nowTime,
+          dateStr: b.dateStr,
+          mode: b.mode,
+          sku: it.sku,
+          nama: it.nama,
+          warna: it.warna,
+          ukuran: it.ukuran,
+          loc: b.loc,
+          qty: b.qty,
+          prevDes,
+          nextDes: it.desToday,
+          prevLoc,
+          nextLoc: it[b.loc],
+          synced: false,
+          syncStatus: hasGas ? 'pending' : 'local'
+        };
+        history.unshift(tx);
+        committedTxs.push(tx);
+      });
+
+      batchQueue = [];
       saveState();
+      renderBatchQueue();
       renderSelectedProduct();
       renderKPIs();
       renderHistory();
       renderInventoryTable();
 
-      const clampedNote = (!isAdd && (prevDes < qty || prevLoc < qty)) ? ' (stok 0 tidak dijadikan minus)' : '';
-      showToast(`Stok ${it.sku} ${isAdd ? 'ditambah' : 'dikurangi'} (${LOC_LABELS[selectedLoc]} & DESEMBER ${dateStr})${clampedNote}.`, 'success');
+      if (hasGas) {
+        showToast(`${committedTxs.length} item disimpan! Menyinkronkan ke Google Sheets di latar belakang...`, 'info');
+        runBackgroundBatchSync(committedTxs);
+      } else {
+        showToast(`${committedTxs.length} item berhasil disimpan secara lokal.`, 'success');
+      }
     }
 
-    async function undoTransaction(txId) {
+    function undoTransaction(txId) {
       const idx = history.findIndex(h => h.id === txId);
       if (idx === -1) return;
       const tx = history[idx];
@@ -978,24 +1131,32 @@ function doPost(e) {
         it.desToday = tx.prevDes;
         it[tx.loc] = tx.prevLoc;
       }
-      const reverseDelta = tx.mode === 'add' ? -tx.qty : tx.qty;
-      await syncToGoogleSheets({
-        action: 'undo',
-        delta: reverseDelta,
-        sku: tx.sku,
-        qty: tx.qty,
-        loc: tx.loc,
-        dateStr: tx.dateStr,
-        desemberId: extractSpreadsheetId(desemberUrl),
-        summaryId: extractSpreadsheetId(summaryUrl)
-      });
       history.splice(idx, 1);
       saveState();
       renderSelectedProduct();
       renderKPIs();
       renderHistory();
       renderInventoryTable();
-      showToast(`Transaksi ${tx.sku} (-${tx.qty}) dibatalkan.`, 'info');
+      showToast(`Transaksi ${tx.sku} dibatalkan.`, 'info');
+
+      if (gasUrl && gasUrl.startsWith('https://')) {
+        bgSyncPending += 1;
+        updateSyncBadge();
+        const reverseDelta = tx.mode === 'add' ? -tx.qty : tx.qty;
+        syncToGoogleSheets({
+          action: 'undo',
+          delta: reverseDelta,
+          sku: tx.sku,
+          qty: tx.qty,
+          loc: tx.loc,
+          dateStr: tx.dateStr,
+          desemberId: extractSpreadsheetId(desemberUrl),
+          summaryId: extractSpreadsheetId(summaryUrl)
+        }).finally(() => {
+          bgSyncPending = Math.max(0, bgSyncPending - 1);
+          updateSyncBadge();
+        });
+      }
     }
 
     function renderHistory() {
@@ -1031,7 +1192,7 @@ function doPost(e) {
           <div class="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200/70">
             <span>DES (${tx.dateStr}): <strong>${tx.prevDes} &rarr; ${tx.nextDes}</strong></span>
             <span>SUM: <strong>${tx.prevLoc} &rarr; ${tx.nextLoc}</strong></span>
-            <span>${tx.time}${tx.synced ? ' • Synced' : ''}</span>
+            <span>${tx.time}${tx.syncStatus === 'pending' ? ' • <span class="text-indigo-600 font-semibold">Mengirim...</span>' : (tx.synced ? ' • <span class="text-emerald-600 font-semibold">Synced</span>' : (tx.syncStatus === 'failed' ? ' • <span class="text-rose-600 font-semibold">Gagal Sync</span>' : ''))}</span>
           </div>
         </div>
       `).join('');
@@ -1262,19 +1423,40 @@ function doPost(e) {
           modeAddBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white transition';
           modeReduceBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition';
           submitBtn.className = 'w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition';
-          submitLbl.textContent = 'Tambah Stok Sekarang';
+          submitLbl.textContent = 'Tambah ke Daftar (+)';
         } else {
           modeReduceBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white transition';
           modeAddBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition';
           submitBtn.className = 'w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition';
-          submitLbl.textContent = 'Kurangi Stok Sekarang';
+          submitLbl.textContent = 'Tambah ke Daftar (-)';
         }
       }
       modeReduceBtn.addEventListener('click', () => setTxMode('reduce'));
       modeAddBtn.addEventListener('click', () => setTxMode('add'));
 
-      // Submit reduce/add
-      submitBtn.addEventListener('click', handleReduceStock);
+      // Add to batch queue
+      submitBtn.addEventListener('click', addToBatchQueue);
+      document.getElementById('saveBatchBtn').addEventListener('click', saveBatchAndSync);
+      document.getElementById('clearBatchBtn').addEventListener('click', () => {
+        batchQueue = [];
+        renderBatchQueue();
+      });
+      document.getElementById('batchList').addEventListener('click', e => {
+        const dec = e.target.closest('[data-batch-dec]');
+        const inc = e.target.closest('[data-batch-inc]');
+        const del = e.target.closest('[data-batch-del]');
+        if (dec) {
+          const i = parseInt(dec.dataset.batchDec, 10);
+          if (batchQueue[i] && batchQueue[i].qty > 1) { batchQueue[i].qty--; renderBatchQueue(); }
+        } else if (inc) {
+          const i = parseInt(inc.dataset.batchInc, 10);
+          if (batchQueue[i]) { batchQueue[i].qty++; renderBatchQueue(); }
+        } else if (del) {
+          const i = parseInt(del.dataset.batchDel, 10);
+          batchQueue.splice(i, 1);
+          renderBatchQueue();
+        }
+      });
 
       // History undo delegation
       document.getElementById('historyList').addEventListener('click', e => {
